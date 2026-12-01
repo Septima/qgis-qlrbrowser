@@ -66,7 +66,7 @@ class DockWidget(QtWidgets.QDockWidget, FORM_CLASS):
         self.treeWidget.header().hide()
 
         # Properties
-        self.root_paths = set()
+        self.root_paths = []
         self.file_system = {}
         self.checked_paths = set()
 
@@ -88,8 +88,10 @@ class DockWidget(QtWidgets.QDockWidget, FORM_CLASS):
     def addRootPath(self, path):
         """Adds the root path and sets up the File System Model and connects it to the _fillTree method.
         """
+        if path in self.root_paths:
+            return
         if os.path.exists(path):
-            self.root_paths.add(path)
+            self.root_paths.append(path)
             fs = FileSystemModel(self.settings)
 
             self.file_system[path] = fs
@@ -109,9 +111,11 @@ class DockWidget(QtWidgets.QDockWidget, FORM_CLASS):
         """
         Removes the Root Path and disconnects the fillTree() method.
         """
-        self.root_paths.remove(path)
+        if path in self.root_paths:
+            self.root_paths.remove(path)
         fs = self.file_system.pop(path, None)
-        fs.updated.disconnect(self._fillTree)
+        if fs is not None:
+            fs.updated.disconnect(self._fillTree)
         self._fillTree()
 
     def setPathCheckState(self, path, newState):
@@ -149,11 +153,9 @@ class DockWidget(QtWidgets.QDockWidget, FORM_CLASS):
                 fs.update()
                 self._fillTree()
             except FileSystemRecursionException as e:
-                self._setRootPathMessage(
-                    self.tr(
-                    "Configured1 base path has too many files (> {})".format(
-                        self.config.get('max_file_system_objects', 1000))
-                    )
+                self._addRootPathMessage(
+                    self.tr("Configured base path has too many files (> {})").format(
+                        self.settings.value('maxFileSystemObjects'))
                 )
     def refreshClicked(self):
         self.reloadFileSystemInfo()
@@ -193,8 +195,9 @@ class DockWidget(QtWidgets.QDockWidget, FORM_CLASS):
         iterator = QtWidgets.QTreeWidgetItemIterator(self.treeWidget)
         item = iterator.value()
         while item:
+            # Status items (loading/error messages) have no fileitem; skip them
             # Skip if we only need to update part of tree
-            if not filter_path or filter_path.startswith(item.fullpath):
+            if hasattr(item, 'fileitem') and (not filter_path or filter_path.startswith(item.fullpath)):
                 # checked sub paths
                 if item.fileitem.isdir:
                     num = self.getNumCheckedSubPaths(item.fullpath)
@@ -209,44 +212,45 @@ class DockWidget(QtWidgets.QDockWidget, FORM_CLASS):
         """
         Fills the tree with items.
         """
-        if len(self.root_paths) < 1:
-            self._setRootPathMessage(self.tr("No base directory configured..."))
-            return
-
         self.treeWidget.clear()
 
+        if len(self.root_paths) < 1:
+            self._addRootPathMessage(self.tr("No base directory configured..."))
+            return
+
+        filterText = self.filterLineEdit.text().strip()
+        busy = False
+
+        # Each base directory gets its own top-level tree (or status line).
+        # Status lines are added as items, so one loading root never wipes the others.
         for basepath in self.root_paths:
-            fs =  self.file_system[basepath]
+            fs = self.file_system[basepath]
+            label = os.path.basename(basepath) or basepath
             if fs.status == "loading":
-                self.filterLineEdit.setShowSpinner(True)
-                self.filterLineEdit.setReadOnly(True)
-                self._setRootPathMessage(self.tr("Loading ..."))
+                busy = True
+                self._addRootPathMessage(label + ": " + self.tr("Loading ..."))
             elif fs.status == "filtering":
-                self.filterLineEdit.setShowSpinner(True)
-                self.filterLineEdit.setReadOnly(True)
-                self._setRootPathMessage(self.tr("Filtering ..."))
+                busy = True
+                self._addRootPathMessage(label + ": " + self.tr("Filtering ..."))
             elif fs.status == "overload":
-                self.filterLineEdit.setShowSpinner(False)
-                self.filterLineEdit.setReadOnly(False)
-                self._setRootPathMessage(self.tr("Configured base path has too many files") + "(> {})".format(self.settings.value('maxFileSystemObjects')))
+                self._addRootPathMessage(label + ": " + self.tr("Configured base path has too many files") + "(> {})".format(self.settings.value('maxFileSystemObjects')))
             elif fs.status == "error":
-                self.filterLineEdit.setShowSpinner(False)
-                self.filterLineEdit.setReadOnly(False)
-                self._setRootPathMessage(self.tr("An error ocurred during update"))
+                self._addRootPathMessage(label + ": " + self.tr("An error ocurred during update"))
             else:
-                self.filterLineEdit.setShowSpinner(False)
-                self.filterLineEdit.setReadOnly(False)
                 fileitem = fs.currentitem
                 if fileitem:
                     baseTreeItem = self._createWidgetItem(fileitem)
                     self._fillTreeRecursively(baseTreeItem, fileitem)
                     self.treeWidget.addTopLevelItem(baseTreeItem)
                     baseTreeItem.setExpanded(True)
-                    if self.filterLineEdit.text().strip():
-                        self._expandTree()
-                else:
-                    if self.filterLineEdit.text().strip():
-                        self._setRootPathMessage(self.tr("No items meet the search filter"))
+                elif filterText:
+                    self._addRootPathMessage(label + ": " + self.tr("No items meet the search filter"))
+
+        self.filterLineEdit.setShowSpinner(busy)
+        self.filterLineEdit.setReadOnly(busy)
+
+        if filterText:
+            self._expandTree()
 
     def _expandTree(self):
         """
@@ -255,7 +259,10 @@ class DockWidget(QtWidgets.QDockWidget, FORM_CLASS):
         iterator = QtWidgets.QTreeWidgetItemIterator(self.treeWidget)
         item = iterator.value()
         while item:
-            if item.fileitem.matches(self.filterLineEdit.text().strip()):
+            if not hasattr(item, 'fileitem'):
+                # status item, nothing to expand
+                pass
+            elif item.fileitem.matches(self.filterLineEdit.text().strip()):
                 tmpitem = item
                 while tmpitem:
                     tmpitem.setExpanded(True)
@@ -316,13 +323,13 @@ class DockWidget(QtWidgets.QDockWidget, FORM_CLASS):
                 duration=5)
             return False
 
-    def _setRootPathMessage(self, message):
-        self.treeWidget.clear()
-        baseTreeItem = QtWidgets.QTreeWidgetItem([message])
-        font = baseTreeItem.font(0)
+    def _addRootPathMessage(self, message):
+        """Adds an italic status line as a top-level item (does not clear the tree)."""
+        statusItem = QtWidgets.QTreeWidgetItem([message])
+        font = statusItem.font(0)
         font.setItalic(True)
-        baseTreeItem.setFont(0, font)
-        self.treeWidget.addTopLevelItem(baseTreeItem)
+        statusItem.setFont(0, font)
+        self.treeWidget.addTopLevelItem(statusItem)
 
     #
     # Events
