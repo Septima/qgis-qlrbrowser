@@ -171,7 +171,8 @@ class QlrBrowser:
         if self.dockwidget is None:
             # Create the dockwidget (after translation) and keep reference
             self.dockwidget = DockWidget( self.settings, self.iface )
-            self.dockwidget.addRootPath(self.settings.value("baseDirectory"))
+            for path in self.settings.base_directories():
+                self.dockwidget.addRootPath(path)
             self.qlrmanager = QlrManager(self.iface, self.dockwidget)
 
         # connect to provide cleanup on closing of dockwidget
@@ -185,7 +186,8 @@ class QlrBrowser:
     def settingsUpdated(self):
         for p in list(self.dockwidget.root_paths):
             self.dockwidget.removeRootPath(p)
-        self.dockwidget.addRootPath(self.settings.value("baseDirectory"))
+        for path in self.settings.base_directories():
+            self.dockwidget.addRootPath(path)
         if self.qlrmanager:
             self.qlrmanager.unload()
         self.qlrmanager = QlrManager(self.iface, self.dockwidget)
